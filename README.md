@@ -23,8 +23,10 @@ cargo test --manifest-path rust/Cargo.toml
 ```
 
 ```powershell
-cargo build --release --manifest-path rust/Cargo.toml
+powershell -ExecutionPolicy Bypass -File rust\build-release.ps1
 ```
+
+(배포용 빌드는 이 스크립트로 한다. 실행 파일에 빌드한 PC의 사용자 폴더 경로가 들어가지 않게 한다.)
 
 결과물은 `rust\target\release\ZoneSnap.exe`. 릴리스는 `rust/Cargo.toml`의 버전을 올리고, 같은 버전의 태그(`v0.2.0` 형식)로 이 파일을 `ZoneSnap.exe`라는 이름 그대로 올린다.
 
