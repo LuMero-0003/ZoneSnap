@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ZoneSnap.Core/ZoneSnap.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ZoneSnap.Core.Tests/ZoneSnap.Core.Tests.csproj" />
+  </Folder>
+</Solution>
