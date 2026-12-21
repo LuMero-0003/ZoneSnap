@@ -4,25 +4,31 @@
 
 ## 실행
 
-- 요구 사항: Windows 11 (Windows 10도 동작하지만 모서리 처리는 적용되지 않음), .NET 11 Desktop Runtime
-- 실행 파일: `publish\ZoneSnap.exe`. 첫 실행 때 시작 메뉴에 `ZoneSnap` 바로가기가 만들어진다.
+- 요구 사항: Windows 11 (Windows 10도 동작하지만 모서리 처리는 적용되지 않음). 별도 런타임 설치는 필요 없다.
+- [Releases](https://github.com/LuMero-0003/ZoneSnap/releases/latest)에서 `ZoneSnap.exe`를 받아 쓰기 가능한 폴더에 두고 실행한다. 첫 실행 때 시작 메뉴에 `ZoneSnap` 바로가기가 만들어진다.
 - 실행하면 트레이에 아이콘이 생긴다. 창은 뜨지 않는다.
+
+## 업데이트
+
+- 트레이 메뉴 `업데이트 확인`: 새 릴리스가 있으면 내려받아 설치하고 바로 다시 시작한다.
+- 트레이 메뉴 `자동 업데이트`(기본 켜짐): 시작 30초 뒤와 이후 6시간마다 확인해, 새 버전을 조용히 설치해 둔다. 다음 실행부터 적용되며 메뉴의 `다시 시작하여 업데이트 적용`으로 바로 넘어갈 수 있다.
+- 내려받은 파일은 GitHub가 릴리스에 기록한 SHA-256과 일치할 때만 설치한다. 기존 실행 파일은 `ZoneSnap.exe.old`로 옮겼다가 다음 시작 때 지운다.
 
 ## 빌드
 
+소스는 `rust/`에 있다 (Rust stable, MSVC 도구 필요).
+
 ```powershell
-dotnet test
+cargo test --manifest-path rust/Cargo.toml
 ```
 
 ```powershell
-dotnet publish src/ZoneSnap.App -c Release -o publish
+cargo build --release --manifest-path rust/Cargo.toml
 ```
 
-앱 아이콘(`src/ZoneSnap.App/Assets/app.ico`)은 `AppIcon.cs`의 그리기 코드에서 만든다. 모양을 바꿨으면 빌드한 뒤 다시 생성한다.
+결과물은 `rust\target\release\ZoneSnap.exe`. 릴리스는 `rust/Cargo.toml`의 버전을 올리고, 같은 버전의 태그(`v0.2.0` 형식)로 이 파일을 `ZoneSnap.exe`라는 이름 그대로 올린다.
 
-```powershell
-publish\ZoneSnap.exe --write-icon src\ZoneSnap.App\Assets\app.ico
-```
+`src/`, `tests/`는 이전 C#/.NET 구현이다(`zonesnap-phase1` 브랜치 기준, 더 이상 갱신하지 않음).
 
 ## 사용법
 
@@ -53,4 +59,5 @@ publish\ZoneSnap.exe --write-icon src\ZoneSnap.App\Assets\app.ico
 - 창이 구역에 빈틈없이 붙도록 창의 반투명 테두리를 구역 밖으로 몇 픽셀 내보내므로, 이웃 구역의 창과 그만큼 겹친다.
 - 스냅된 창은 모서리가 각지게 바뀌고, 구역에서 꺼내거나 ZoneSnap을 정상 종료하면 돌아온다. ZoneSnap이 강제 종료되면 해당 앱을 다시 시작할 때까지 각진 채로 남는다.
 - 끌 때 원래 크기로 되돌리는 동작은 일부 프로그램에서 적용되지 않을 수 있다. 그 경우 스냅된 크기 그대로 끌린다.
+- 업데이트는 실행 파일이 있는 폴더에 쓸 수 있어야 한다(`Program Files` 아래에서는 실패한다).
 - `Windows 시작 시 실행`은 등록 당시의 실행 파일 경로를 기억한다. 실행 파일을 옮겼으면 다시 체크한다.

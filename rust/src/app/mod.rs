@@ -10,5 +10,6 @@ pub mod overlay;
 pub mod shortcut;
 pub mod state;
 pub mod tray;
+pub mod update;
 pub mod ui;
 pub mod win;

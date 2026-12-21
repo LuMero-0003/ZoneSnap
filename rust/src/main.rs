@@ -5,9 +5,9 @@ use zonesnap::model;
 
 use app::state::{self, with_app, App, DRAG_TIMER};
 use app::win::wide;
-use app::{arrows, autostart, gfx, hotkeys, log, overlay, shortcut, tray, ui};
+use app::{arrows, autostart, gfx, hotkeys, log, overlay, shortcut, tray, ui, update};
 use model::{store, Direction};
-use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -46,6 +46,50 @@ unsafe extern "system" fn on_win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND,
     });
 }
 
+fn restart_into_update(hwnd: HWND) {
+    match update::relaunch() {
+        Ok(()) => unsafe { PostQuitMessage(0) },
+        Err(e) => {
+            log::write(&format!("update: the new version could not be started: {e}"));
+            tray::balloon(hwnd, "새 버전을 시작하지 못했습니다. ZoneSnap을 직접 다시 실행해 주세요.");
+        }
+    }
+}
+
+fn update_finished(hwnd: HWND) {
+    let Some((manual, outcome)) = update::take_result() else { return };
+    match outcome {
+        update::Outcome::UpToDate if manual => tray::balloon(hwnd, &format!("최신 버전입니다 (v{}).", update::VERSION)),
+        update::Outcome::UpToDate => {}
+        // An unattended check that fails is only logged: it will be tried again.
+        update::Outcome::Failed(message) if manual => tray::balloon(hwnd, &message),
+        update::Outcome::Failed(_) => {}
+        update::Outcome::Installed(_) if manual => restart_into_update(hwnd),
+        update::Outcome::Installed(tag) => {
+            tray::balloon(hwnd, &format!("ZoneSnap {tag} 업데이트를 설치했습니다. 다음 실행부터 적용되며, 트레이 메뉴에서 바로 다시 시작할 수 있습니다."))
+        }
+    }
+}
+
+/// Only one ZoneSnap runs at a time. After an update the previous one may still be closing: give it a moment.
+fn single_instance(wait: bool) -> bool {
+    for _ in 0..if wait { 50 } else { 1 } {
+        unsafe {
+            let mutex = CreateMutexW(std::ptr::null(), 1, wide("ZoneSnap.SingleInstance").as_ptr());
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                return true; // kept for the life of the process
+            }
+            if !mutex.is_null() {
+                CloseHandle(mutex);
+            }
+        }
+        if wait {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    false
+}
+
 fn tray_command(hwnd: HWND) {
     let Some(data) = with_app(|app| tray::MenuData::collect(app)) else { return };
     // The menu runs its own message loop; the program state is free while it is open.
@@ -68,6 +112,18 @@ fn tray_command(hwnd: HWND) {
             }
         }
         tray::CMD_SETTINGS => ui::settings::open(),
+        tray::CMD_UPDATE if data.update_pending => restart_into_update(hwnd),
+        tray::CMD_UPDATE => {
+            if update::start(hwnd as isize, true) {
+                tray::balloon(hwnd, "업데이트를 확인하는 중입니다…");
+            }
+        }
+        tray::CMD_AUTO_UPDATE => {
+            with_app(|app| {
+                app.settings.auto_update = !app.settings.auto_update;
+                app.save();
+            });
+        }
         c if (tray::CMD_EDIT_BASE..tray::CMD_LAYOUT_BASE).contains(&c) => {
             // The menu named the monitor by its place in the list; the editor wants the monitor itself.
             let monitor = with_app(|app| app.monitors.list.get(c - tray::CMD_EDIT_BASE).map(|m| m.id.clone())).flatten();
@@ -90,6 +146,18 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
     match msg {
         WM_TIMER if wparam == DRAG_TIMER => {
             with_app(|app| app.drag_tick());
+            0
+        }
+        WM_TIMER if wparam == update::UPDATE_TIMER => {
+            SetTimer(hwnd, update::UPDATE_TIMER, update::CHECK_INTERVAL_MS, None);
+            let wanted = with_app(|app| app.settings.auto_update).unwrap_or(false);
+            if wanted && !update::restart_pending() {
+                update::start(hwnd as isize, false);
+            }
+            0
+        }
+        update::WM_APP_UPDATE => {
+            update_finished(hwnd);
             0
         }
         WM_HOTKEY => {
@@ -148,10 +216,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
 
 fn main() {
     unsafe {
-        CreateMutexW(std::ptr::null(), 1, wide("ZoneSnap.SingleInstance").as_ptr());
-        if GetLastError() == ERROR_ALREADY_EXISTS {
+        if !single_instance(std::env::args().any(|a| a == update::AFTER_UPDATE_ARG)) {
             return;
         }
+        update::clean_up();
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         if !gfx::startup() {
             log::write("GDI+ could not be started; ZoneSnap cannot draw and will exit");
@@ -198,6 +266,7 @@ fn main() {
         }
 
         arrows::start(main as isize);
+        SetTimer(main, update::UPDATE_TIMER, update::FIRST_CHECK_MS, None);
         let hook = SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, std::ptr::null_mut(), Some(on_win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         if hook.is_null() {
             log::write("SetWinEventHook failed; drag snapping is unavailable");

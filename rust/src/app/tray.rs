@@ -21,6 +21,8 @@ pub const CMD_PAUSE: usize = 100;
 pub const CMD_AUTOSTART: usize = 101;
 pub const CMD_EXIT: usize = 102;
 pub const CMD_SETTINGS: usize = 103;
+pub const CMD_UPDATE: usize = 104;
+pub const CMD_AUTO_UPDATE: usize = 105;
 /// + monitor index.
 pub const CMD_EDIT_BASE: usize = 200;
 /// + monitor index * LAYOUTS_PER_MONITOR + layout index.
@@ -95,6 +97,9 @@ pub struct MenuData {
     /// Name and id of every layout.
     layouts: Vec<(String, String)>,
     pub with_editor: bool,
+    auto_update: bool,
+    /// An update is installed and waits for a restart.
+    pub update_pending: bool,
 }
 
 impl MenuData {
@@ -111,6 +116,8 @@ impl MenuData {
                 .collect(),
             layouts: app.settings.layouts.iter().map(|l| (l.name.clone(), l.id.clone())).collect(),
             with_editor: true,
+            auto_update: app.settings.auto_update,
+            update_pending: super::update::restart_pending(),
         }
     }
 }
@@ -163,6 +170,9 @@ pub fn show_menu(hwnd: HWND, data: &MenuData) -> usize {
             add(menu, 0, CMD_SETTINGS, "설정…");
         }
         add(menu, if data.autostart { MF_CHECKED } else { 0 }, CMD_AUTOSTART, "Windows 시작 시 실행");
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        add(menu, 0, CMD_UPDATE, if data.update_pending { "다시 시작하여 업데이트 적용" } else { "업데이트 확인" });
+        add(menu, if data.auto_update { MF_CHECKED } else { 0 }, CMD_AUTO_UPDATE, "자동 업데이트");
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         add(menu, 0, CMD_EXIT, "종료");
 

@@ -73,6 +73,8 @@ pub struct Settings {
     pub paused: bool,
     /// Set once the Start menu shortcut has been made, so deleting it by hand is respected.
     pub start_menu_shortcut_created: bool,
+    /// Look for a newer release now and then, and install it.
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -85,6 +87,7 @@ impl Default for Settings {
             hotkeys: HotkeySettings::default(),
             paused: false,
             start_menu_shortcut_created: false,
+            auto_update: true,
         }
     }
 }
