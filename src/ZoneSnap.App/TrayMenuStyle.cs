@@ -11,8 +11,12 @@ namespace ZoneSnap.App;
 /// </summary>
 internal sealed class TrayMenuStyle : ToolStripRenderer, IDisposable
 {
-    const int ItemHeight = 34, HeaderHeight = 38, SeparatorHeight = 9, LabelStart = 40, SidePadding = 12;
-    const int MainMinWidth = 248, SubMinWidth = 200, ArrowSpace = 28;
+    const int ItemHeight = 34, HeaderHeight = 38, SeparatorHeight = 9, SidePadding = 12;
+    /// <summary>Where labels begin: after the check column in a menu that shows a check, otherwise near the edge.</summary>
+    const int LabelAfterCheck = 40, LabelPlain = 16;
+    const int ArrowSpace = 28;
+    /// <summary>The whole menu is drawn at three quarters of the design size.</summary>
+    const float Compact = 0.75f;
     const string CheckGlyph = "\uE73E", ChevronGlyph = "\uE76C";
     const TextFormatFlags TextFlags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
 
@@ -36,7 +40,7 @@ internal sealed class TrayMenuStyle : ToolStripRenderer, IDisposable
             return;
         }
 
-        scale = menu.DeviceDpi / 96f;
+        scale = menu.DeviceDpi / 96f * Compact;
         DisposeFonts();
         string family = FirstInstalled("Segoe UI Variable Text", "Segoe UI");
         string glyphs = FirstInstalled("Segoe Fluent Icons", "Segoe MDL2 Assets");
@@ -46,10 +50,10 @@ internal sealed class TrayMenuStyle : ToolStripRenderer, IDisposable
         checkFont = new Font(glyphs, Px(14), FontStyle.Regular, GraphicsUnit.Pixel);
         chevronFont = new Font(glyphs, Px(12), FontStyle.Regular, GraphicsUnit.Pixel);
         menu.DropShadowEnabled = true;
-        Layout(menu, MainMinWidth);
+        Layout(menu);
     }
 
-    void Layout(ToolStripDropDownMenu menu, int minWidth)
+    void Layout(ToolStripDropDownMenu menu)
     {
         menu.Renderer = this;
         menu.ShowImageMargin = false;
@@ -59,17 +63,22 @@ internal sealed class TrayMenuStyle : ToolStripRenderer, IDisposable
         menu.Opened -= OnOpened;
         menu.Opened += OnOpened;
 
-        int width = Px(minWidth);
+        int labelStart = menu.Items.OfType<ToolStripMenuItem>().Any(i => i.Checked) ? LabelAfterCheck : LabelPlain;
+        menu.Tag = labelStart;
+
+        // As wide as the widest row needs, no wider.
+        int width = 0;
         foreach (ToolStripItem item in menu.Items)
         {
             if (item is Header h)
             {
                 width = Math.Max(width, Px(16) + TextRenderer.MeasureText(h.Text, headerName).Width + Px(36)
-                    + TextRenderer.MeasureText(h.Status, headerStatus).Width + Px(16));
+                    + TextRenderer.MeasureText(h.Status, headerStatus).Width + Px(SidePadding));
             }
             else if (item is ToolStripMenuItem m)
             {
-                width = Math.Max(width, Px(LabelStart) + TextRenderer.MeasureText(m.Text, text).Width + Px(ArrowSpace) + Px(SidePadding));
+                int tail = m.HasDropDownItems ? Px(ArrowSpace) : Px(SidePadding);
+                width = Math.Max(width, Px(labelStart) + TextRenderer.MeasureText(m.Text, text).Width + tail);
             }
         }
 
@@ -80,9 +89,32 @@ internal sealed class TrayMenuStyle : ToolStripRenderer, IDisposable
             item.Size = new Size(width, Px(item is Header ? HeaderHeight : item is ToolStripSeparator ? SeparatorHeight : ItemHeight));
             if (item is ToolStripMenuItem { HasDropDownItems: true } parent && parent.DropDown is ToolStripDropDownMenu sub)
             {
-                Layout(sub, SubMinWidth);
+                Layout(sub);
+                parent.DropDownOpening += PlaceSubmenu;
             }
         }
+
+        // Left to itself the menu reserves extra room beside the items for image and arrow columns that are
+        // drawn here inside the rows; pin its width to the rows and keep the height WinForms works out.
+        menu.AutoSize = true;
+        int height = menu.GetPreferredSize(Size.Empty).Height;
+        menu.AutoSize = false;
+        menu.Size = new Size(width, height);
+    }
+
+    /// <summary>The whole row an item sits in, in the item's own coordinates (a label is laid out slightly indented).</summary>
+    static Rectangle Row(ToolStripItem item) => new(-item.Bounds.X, 0, item.Owner?.Width ?? item.Width, item.Height);
+
+    /// <summary>
+    /// Opens a submenu beside its parent menu: to the right when it fits on the screen, otherwise to the left.
+    /// Left alone, WinForms slides a submenu that does not fit back over its parent.
+    /// </summary>
+    static void PlaceSubmenu(object? sender, EventArgs e)
+    {
+        if (sender is not ToolStripMenuItem { Owner: { } owner } parent || parent.DropDownItems.Count == 0) return;
+        int needed = parent.DropDown.Width;
+        var screen = Screen.FromControl(owner).WorkingArea;
+        parent.DropDownDirection = owner.Bounds.Right + needed <= screen.Right ? ToolStripDropDownDirection.Right : ToolStripDropDownDirection.Left;
     }
 
     /// <summary>Asks Windows 11 to round the popup and tint its border; Windows 10 ignores both.</summary>
@@ -113,7 +145,8 @@ internal sealed class TrayMenuStyle : ToolStripRenderer, IDisposable
     protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
     {
         using var brush = new SolidBrush(Ui(Theme.Border));
-        e.Graphics.FillRectangle(brush, Px(SidePadding), e.Item.Height / 2, e.Item.Width - Px(SidePadding) * 2, 1);
+        var row = Row(e.Item);
+        e.Graphics.FillRectangle(brush, row.X + Px(SidePadding), row.Height / 2, row.Width - Px(SidePadding) * 2, 1);
     }
 
     protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
@@ -123,7 +156,8 @@ internal sealed class TrayMenuStyle : ToolStripRenderer, IDisposable
         if (!item.Selected && !open) return;
 
         var color = item.Pressed && !item.HasDropDownItems ? Theme.SurfacePressed : Theme.SurfaceHover;
-        var bounds = new Rectangle(Px(4), Px(1), item.Width - Px(8), item.Height - Px(2));
+        var row = Row(item);
+        var bounds = new Rectangle(row.X + Px(4), Px(1), row.Width - Px(8), row.Height - Px(2));
         int d = Px(5) * 2;
         using var path = new GraphicsPath();
         path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
@@ -147,25 +181,28 @@ internal sealed class TrayMenuStyle : ToolStripRenderer, IDisposable
         }
 
         var color = Ui(item.Enabled ? Theme.TextPrimary : Theme.TextDisabled);
-        var label = new Rectangle(Px(LabelStart), 0, item.Width - Px(LabelStart) - Px(ArrowSpace), item.Height);
+        var row = Row(item);
+        int labelStart = Px(item.Owner?.Tag as int? ?? LabelAfterCheck);
+        var label = new Rectangle(row.X + labelStart, 0, row.Width - labelStart, row.Height);
         TextRenderer.DrawText(g, item.Text, text, label, color, TextFlags | TextFormatFlags.Left);
 
         if (item is not ToolStripMenuItem menuItem) return;
         if (menuItem.Checked)
         {
-            var box = new Rectangle(Px(SidePadding), 0, Px(20), item.Height);
+            var box = new Rectangle(row.X + Px(SidePadding), 0, Px(20), row.Height);
             TextRenderer.DrawText(g, CheckGlyph, checkFont, box, Ui(item.Enabled ? Theme.Accent : Theme.TextDisabled), TextFlags | TextFormatFlags.HorizontalCenter);
         }
         if (menuItem.HasDropDownItems)
         {
-            var box = new Rectangle(item.Width - Px(ArrowSpace), 0, Px(16), item.Height);
+            var box = new Rectangle(row.Right - Px(ArrowSpace), 0, Px(16), row.Height);
             TextRenderer.DrawText(g, ChevronGlyph, chevronFont, box, Ui(item.Enabled ? Theme.TextSecondary : Theme.TextDisabled), TextFlags | TextFormatFlags.HorizontalCenter);
         }
     }
 
     void DrawHeader(Graphics g, Header header)
     {
-        var name = new Rectangle(Px(16), 0, header.Width - Px(32), header.Height);
+        var row = Row(header);
+        var name = new Rectangle(row.X + Px(16), 0, row.Width - Px(16) - Px(SidePadding), row.Height);
         TextRenderer.DrawText(g, header.Text, headerName, name, Ui(Theme.TextPrimary), TextFlags | TextFormatFlags.Left);
         TextRenderer.DrawText(g, header.Status, headerStatus, name, Ui(Theme.TextSecondary), TextFlags | TextFormatFlags.Right);
 
