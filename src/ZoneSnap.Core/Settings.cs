@@ -17,7 +17,8 @@ public sealed class HotkeySettings
     public string Picker { get; set; } = "Ctrl+Alt+L";
     public string ZoneNumberModifiers { get; set; } = "Ctrl+Alt";
     public bool OverrideWinArrows { get; set; } = true;
-    public string BypassKey { get; set; } = "Alt";
+    /// <summary>Held while dragging to snap into zones: Alt, Ctrl, Shift or Win. "None" snaps on every drag.</summary>
+    public string SnapKey { get; set; } = "Alt";
 }
 
 public sealed class Settings
@@ -28,6 +29,8 @@ public sealed class Settings
     public Dictionary<string, Dictionary<string, string>> Assignments { get; set; } = new();
     public HotkeySettings Hotkeys { get; set; } = new();
     public bool Paused { get; set; }
+    /// <summary>Set once the Start menu shortcut has been made, so deleting it by hand is respected.</summary>
+    public bool StartMenuShortcutCreated { get; set; }
 
     public static Settings CreateDefault() =>
         new() { Layouts = BuiltInLayouts.All.Select(l => l.Clone()).ToList() };

@@ -93,6 +93,22 @@ public class SettingsStoreTests : IDisposable
         Assert.Equal("b", s.LayoutFor("x", "y").Id);
     }
 
+    [Fact]
+    public void Snapping_needs_alt_by_default_and_the_shortcut_is_not_yet_made()
+    {
+        var s = Settings.CreateDefault();
+        Assert.Equal("Alt", s.Hotkeys.SnapKey);
+        Assert.False(s.StartMenuShortcutCreated);
+    }
+
+    [Fact]
+    public void A_file_from_before_the_snap_key_existed_loads_with_alt()
+    {
+        string p = Path.Combine(Directory.CreateTempSubdirectory().FullName, "settings.json");
+        File.WriteAllText(p, """{"Layouts":[{"Id":"b","Name":"b","Zones":[{"X":0,"Y":0,"W":1,"H":1}]}],"Hotkeys":{"BypassKey":"Ctrl"}}""");
+        Assert.Equal("Alt", SettingsStore.Load(p).Settings.Hotkeys.SnapKey);
+    }
+
     [Fact] public void LayoutFor_unknown_falls_back_to_first() => Assert.Equal("builtin-2col", Settings.CreateDefault().LayoutFor("x", "y").Id);
 
     [Fact]
