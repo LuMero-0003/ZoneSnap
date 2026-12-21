@@ -1,0 +1,221 @@
+//! Decides which windows may be snapped, places them, and remembers what it changed about them.
+use super::log;
+use super::monitors::covers_monitor;
+use super::win::{dwm_get, ex_style, hwnd_text, style, to_pixel_rect, window_rect, EMPTY_RECT};
+use crate::model::PixelRect;
+use std::collections::HashMap;
+use std::ffi::c_void;
+use windows_sys::Win32::Foundation::{GetLastError, HWND, POINT};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND,
+};
+use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, GetClientRect, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    SetWindowPos, ShowWindow, GA_ROOT, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW,
+    WS_THICKFRAME,
+};
+
+/// What ZoneSnap has changed about one window, so it can be undone.
+struct Entry {
+    /// Process and thread that owned the handle when the entry was made: handles are reused after a window dies.
+    owner: (u32, u32),
+    /// Outer size before the first snap.
+    original_size: Option<(i32, i32)>,
+    /// Corners were squared by us.
+    squared: bool,
+}
+
+#[derive(Default)]
+pub struct Mover {
+    entries: HashMap<usize, Entry>,
+}
+
+fn owner_of(hwnd: HWND) -> (u32, u32) {
+    let mut pid = 0u32;
+    let tid = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    (pid, tid)
+}
+
+/// A normal, resizable top-level window of another program that is not in full screen.
+pub fn is_snappable(hwnd: HWND) -> bool {
+    unsafe {
+        if hwnd.is_null() || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 || GetAncestor(hwnd, GA_ROOT) != hwnd {
+            return false;
+        }
+        let (style, ex) = (style(hwnd) as u32, ex_style(hwnd) as u32);
+        if style & WS_CHILD != 0 || style & WS_THICKFRAME == 0 || ex & WS_EX_TOOLWINDOW != 0 {
+            return false;
+        }
+        if dwm_get(hwnd, DWMWA_CLOAKED as u32, 0i32).is_some_and(|cloaked| cloaked != 0) {
+            return false;
+        }
+        if owner_of(hwnd).0 == GetCurrentProcessId() {
+            return false;
+        }
+        if style & WS_CAPTION != WS_CAPTION {
+            if let Some(rect) = window_rect(hwnd) {
+                if covers_monitor(hwnd, &rect) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// The rectangle the user sees (without the invisible resize borders).
+pub fn visible_rect(hwnd: HWND) -> Option<PixelRect> {
+    dwm_get(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS as u32, EMPTY_RECT)
+        .or_else(|| window_rect(hwnd))
+        .map(|r| to_pixel_rect(&r))
+}
+
+fn set_corners(hwnd: HWND, preference: i32) -> bool {
+    unsafe { DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &preference as *const i32 as *const c_void, 4) == 0 }
+}
+
+/// Width in pixels of the translucent border inside the window's visible frame. DWM reports a nominal value, but
+/// some programs (Discord, for one) leave a wider strip undrawn, so the distance from the frame to the client
+/// area on the left, right and bottom is measured too and the largest value wins.
+fn border_thickness(hwnd: HWND) -> i32 {
+    const MAX: i32 = 8; // anything larger is not a border but real non-client area such as a side panel
+    let mut border = dwm_get(hwnd, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS as u32, 0i32).filter(|px| (1..=MAX).contains(px)).unwrap_or(0);
+
+    let (mut client, mut origin) = (EMPTY_RECT, POINT { x: 0, y: 0 });
+    let measured = unsafe { GetClientRect(hwnd, &mut client) != 0 && ClientToScreen(hwnd, &mut origin) != 0 };
+    if let (true, Some(frame)) = (measured, visible_rect(hwnd)) {
+        for inset in [origin.x - frame.x, frame.right() - (origin.x + client.right), frame.bottom() - (origin.y + client.bottom)] {
+            if inset > border && inset <= MAX {
+                border = inset;
+            }
+        }
+    }
+    border
+}
+
+fn fail(hwnd: HWND, call: &str) -> bool {
+    let error = unsafe { GetLastError() };
+    log::write(&format!("{call} failed for window {} (error {error}); the window may belong to an elevated process", hwnd_text(hwnd)));
+    false
+}
+
+impl Mover {
+    /// Drops entries whose window is gone or whose handle now belongs to another window.
+    fn prune(&mut self) {
+        self.entries.retain(|&h, e| unsafe { IsWindow(h as HWND) } != 0 && owner_of(h as HWND) == e.owner);
+    }
+
+    fn entry(&mut self, hwnd: HWND) -> Option<&mut Entry> {
+        self.prune();
+        self.entries.get_mut(&(hwnd as usize))
+    }
+
+    /// Places the window so its content fills `target`. Returns false (and logs) when the window cannot be placed.
+    pub fn snap(&mut self, hwnd: HWND, target: PixelRect) -> bool {
+        self.prune();
+        // The window may have changed since the gesture began (gone full screen, been closed).
+        if unsafe { IsZoomed(hwnd) } == 0 && !is_snappable(hwnd) {
+            return false;
+        }
+        if unsafe { IsHungAppWindow(hwnd) } != 0 {
+            log::write(&format!("window {} is not responding; not moved", hwnd_text(hwnd)));
+            return false;
+        }
+        if unsafe { IsZoomed(hwnd) } != 0 {
+            unsafe { ShowWindow(hwnd, SW_RESTORE) };
+            if unsafe { IsZoomed(hwnd) } != 0 || !is_snappable(hwnd) {
+                return fail(hwnd, "ShowWindow(SW_RESTORE)");
+            }
+        }
+        let Some(before) = window_rect(hwnd) else { return fail(hwnd, "GetWindowRect") };
+
+        // Twice: crossing to a monitor with a different DPI changes the border sizes after the first move.
+        for _ in 0..2 {
+            // Windows 11 draws a thin translucent border just inside the frame of a window that is not maximized
+            // or snapped by Windows itself; the desktop shows through it. Push that border outside the zone so
+            // the window's content, not the border, is flush with the zone and the screen edge.
+            let border = border_thickness(hwnd);
+            let wanted = PixelRect::new(target.x - border, target.y - border, target.w + border * 2, target.h + border * 2);
+            let (Some(rect), Some(frame)) = (window_rect(hwnd), visible_rect(hwnd)) else { return fail(hwnd, "GetWindowRect") };
+            let (left, top) = (frame.x - rect.left, frame.y - rect.top);
+            let (right, bottom) = (rect.right - frame.right(), rect.bottom - frame.bottom());
+            let placed = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    wanted.x - left,
+                    wanted.y - top,
+                    wanted.w + left + right,
+                    wanted.h + top + bottom,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+            if placed == 0 {
+                return fail(hwnd, "SetWindowPos");
+            }
+            if visible_rect(hwnd) == Some(wanted) {
+                break;
+            }
+        }
+
+        // Only now, with the window placed, is anything remembered about it.
+        let entry = self.entries.entry(hwnd as usize).or_insert(Entry { owner: owner_of(hwnd), original_size: None, squared: false });
+        entry.original_size.get_or_insert((before.right - before.left, before.bottom - before.top));
+        // Windows squares the corners of windows it snaps itself; a window that was merely resized keeps rounded
+        // corners, which leaves the desktop showing at the four corners of the zone. Ask DWM for square corners
+        // while the window sits in a zone (Windows 11; the call fails harmlessly on Windows 10, which has none).
+        if set_corners(hwnd, DWMWCP_DONOTROUND) {
+            entry.squared = true;
+        }
+        true
+    }
+
+    /// Whether the window's content currently fills `zone`, give or take the border and a size the program insisted on.
+    pub fn sits_in(&self, hwnd: HWND, zone: PixelRect) -> bool {
+        const TOLERANCE: i32 = 8;
+        visible_rect(hwnd).is_some_and(|v| {
+            (v.x - zone.x).abs() <= TOLERANCE
+                && (v.y - zone.y).abs() <= TOLERANCE
+                && (v.right() - zone.right()).abs() <= TOLERANCE
+                && (v.bottom() - zone.bottom()).abs() <= TOLERANCE
+        })
+    }
+
+    /// The outer size the window had before it was first snapped.
+    pub fn original_size(&mut self, hwnd: HWND) -> Option<(i32, i32)> {
+        self.entry(hwnd).and_then(|e| e.original_size)
+    }
+
+    /// Called once the window has really been given its original size back.
+    pub fn forget_size(&mut self, hwnd: HWND) {
+        if let Some(e) = self.entry(hwnd) {
+            e.original_size = None;
+        }
+    }
+
+    /// Gives a window its normal corners back once it leaves its zone.
+    pub fn restore_corners(&mut self, hwnd: HWND) {
+        if let Some(e) = self.entry(hwnd) {
+            if e.squared {
+                if !set_corners(hwnd, DWMWCP_DEFAULT) {
+                    log::write(&format!("could not restore the corners of window {}", hwnd_text(hwnd)));
+                }
+                e.squared = false;
+            }
+        }
+    }
+
+    /// Called on exit so no window keeps square corners after ZoneSnap is gone.
+    pub fn restore_all_corners(&mut self) {
+        self.prune();
+        for (&h, e) in self.entries.iter_mut() {
+            if e.squared {
+                set_corners(h as HWND, DWMWCP_DEFAULT);
+                e.squared = false;
+            }
+        }
+    }
+}

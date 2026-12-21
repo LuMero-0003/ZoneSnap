@@ -9,6 +9,8 @@ pub struct LoadResult {
     pub settings: Settings,
     /// Set when the file could not be used and defaults were returned instead.
     pub warning: Option<String>,
+    /// False when an unusable file is still in place: saving now would destroy what is left of it.
+    pub safe_to_save: bool,
 }
 
 /// Loads settings. A missing file gives defaults; an unreadable one is kept as "*.bad-<stamp>" and defaults are
@@ -16,11 +18,11 @@ pub struct LoadResult {
 pub fn load(path: &Path, stamp: &str) -> LoadResult {
     let text = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return LoadResult { settings: Settings::create_default(), warning: None },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return LoadResult { settings: Settings::create_default(), warning: None, safe_to_save: true },
         Err(e) => {
             // Unreadable but present: do not move it, just run on defaults for this session.
             let warning = format!("설정 파일을 읽을 수 없습니다: {e}. 기본 설정으로 시작합니다.");
-            return LoadResult { settings: Settings::create_default(), warning: Some(warning) };
+            return LoadResult { settings: Settings::create_default(), warning: Some(warning), safe_to_save: false };
         }
     };
 
@@ -30,7 +32,7 @@ pub fn load(path: &Path, stamp: &str) -> LoadResult {
         Ok(Some(mut s)) => {
             normalize(&mut s);
             if !s.layouts.is_empty() {
-                return LoadResult { settings: s, warning: None };
+                return LoadResult { settings: s, warning: None, safe_to_save: true };
             }
             "설정 파일에 사용할 수 있는 레이아웃이 없습니다".to_string()
         }
@@ -41,11 +43,11 @@ pub fn load(path: &Path, stamp: &str) -> LoadResult {
     let mut backup = path.as_os_str().to_owned();
     backup.push(format!(".bad-{stamp}"));
     let backup = PathBuf::from(backup);
-    let kept = match fs::rename(path, &backup) {
-        Ok(()) => format!(" 이전 파일: {}", backup.file_name().unwrap_or_default().to_string_lossy()),
-        Err(e) => format!(" 이전 파일을 보존하지 못했습니다: {e}"),
+    let (kept, safe_to_save) = match fs::rename(path, &backup) {
+        Ok(()) => (format!(" 이전 파일: {}", backup.file_name().unwrap_or_default().to_string_lossy()), true),
+        Err(e) => (format!(" 이전 파일을 옮기지 못해 이번 실행에서는 설정을 저장하지 않습니다: {e}"), false),
     };
-    LoadResult { settings: Settings::create_default(), warning: Some(format!("{problem}. 기본 설정으로 시작합니다.{kept}")) }
+    LoadResult { settings: Settings::create_default(), warning: Some(format!("{problem}. 기본 설정으로 시작합니다.{kept}")), safe_to_save }
 }
 
 /// Writes atomically: a temp file in the same folder, then a replace.
