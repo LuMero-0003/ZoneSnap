@@ -5,7 +5,7 @@ use zonesnap::model;
 
 use app::state::{self, with_app, App, DRAG_TIMER};
 use app::win::wide;
-use app::{arrows, autostart, gfx, hotkeys, log, overlay, shortcut, tray};
+use app::{arrows, autostart, gfx, hotkeys, log, overlay, shortcut, tray, ui};
 use model::{store, Direction};
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
@@ -67,6 +67,12 @@ fn tray_command(hwnd: HWND) {
                 tray::balloon(hwnd, "Windows 시작 시 실행 설정을 바꾸지 못했습니다.");
             }
         }
+        tray::CMD_SETTINGS => ui::settings::open(),
+        c if (tray::CMD_EDIT_BASE..tray::CMD_LAYOUT_BASE).contains(&c) => {
+            // The menu named the monitor by its place in the list; the editor wants the monitor itself.
+            let monitor = with_app(|app| app.monitors.list.get(c - tray::CMD_EDIT_BASE).map(|m| m.id.clone())).flatten();
+            ui::editor::open(monitor);
+        }
         c if c >= tray::CMD_LAYOUT_BASE => {
             let (monitor, layout) = ((c - tray::CMD_LAYOUT_BASE) / tray::LAYOUTS_PER_MONITOR, (c - tray::CMD_LAYOUT_BASE) % tray::LAYOUTS_PER_MONITOR);
             with_app(|app| {
@@ -90,6 +96,20 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             let id = wparam as i32;
             if (hotkeys::ID_ZONE_BASE + 1..=hotkeys::ID_ZONE_BASE + 9).contains(&id) {
                 with_app(|app| app.send_active_to_zone((id - hotkeys::ID_ZONE_BASE - 1) as usize));
+            } else if id == hotkeys::ID_EDITOR {
+                ui::editor::open(None);
+            } else if id == hotkeys::ID_PICKER {
+                ui::picker::toggle();
+            }
+            0
+        }
+        ui::editor::WM_APP_EDITOR_CLOSED => {
+            // The editor closed at a moment when it could not switch snapping back on itself.
+            if !ui::editor::is_open() {
+                with_app(|app| {
+                    app.suspended = false;
+                    app.publish_stand_down();
+                });
             }
             0
         }
@@ -99,8 +119,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             0
         }
         tray::WM_APP_TRAY => {
-            if matches!(lparam as u32, WM_RBUTTONUP | WM_CONTEXTMENU) {
-                tray_command(hwnd);
+            match lparam as u32 {
+                WM_RBUTTONUP | WM_CONTEXTMENU => tray_command(hwnd),
+                WM_LBUTTONDBLCLK => ui::editor::open(None),
+                _ => {}
             }
             0
         }

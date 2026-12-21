@@ -216,6 +216,35 @@ impl Canvas {
         }
     }
 
+    /// A dashed line; `dash` is lengths of dashes and gaps in multiples of the line width.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dashed_line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, argb: u32, width: f32, dash: &[f32]) {
+        unsafe {
+            let mut pen = std::ptr::null_mut();
+            if GdipCreatePen1(argb, width, UnitPixel, &mut pen) == 0 {
+                GdipSetPenDashArray(pen, dash.as_ptr(), dash.len() as i32);
+                GdipDrawLine(self.g, pen, x1, y1, x2, y2);
+                GdipDeletePen(pen);
+            }
+        }
+    }
+
+    /// Replaces the pixels of a rectangle with a colour (no blending with what was there).
+    pub fn replace_rect(&mut self, x: i32, y: i32, w: i32, h: i32, argb: u32) {
+        unsafe { GdipSetCompositingMode(self.g, CompositingModeSourceCopy) };
+        self.crisp(|c| c.fill_rect(x as f32, y as f32, w as f32, h as f32, argb));
+        unsafe { GdipSetCompositingMode(self.g, CompositingModeSourceOver) };
+    }
+
+    /// Limits drawing to a rectangle until `reset_clip`.
+    pub fn set_clip(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        unsafe { GdipSetClipRectI(self.g, x, y, w, h, CombineModeReplace) };
+    }
+
+    pub fn reset_clip(&mut self) {
+        unsafe { GdipResetClip(self.g) };
+    }
+
     /// Square, unsmoothed drawing for pixel-exact icon work; `f` draws with it switched on.
     pub fn crisp(&mut self, f: impl FnOnce(&mut Canvas)) {
         unsafe { GdipSetSmoothingMode(self.g, SmoothingModeNone) };
@@ -223,7 +252,7 @@ impl Canvas {
         unsafe { GdipSetSmoothingMode(self.g, SmoothingModeAntiAlias) };
     }
 
-    fn format(h: Align, v: Align) -> *mut GpStringFormat {
+    fn format(h: Align, v: Align, wrap: bool) -> *mut GpStringFormat {
         let code = |a: Align| match a {
             Align::Start => StringAlignmentNear,
             Align::Center => StringAlignmentCenter,
@@ -236,7 +265,8 @@ impl Canvas {
             if GdipStringFormatGetGenericTypographic(&mut generic) == 0 && GdipCloneStringFormat(generic, &mut format) == 0 {
                 GdipSetStringFormatAlign(format, code(h));
                 GdipSetStringFormatLineAlign(format, code(v));
-                GdipSetStringFormatFlags(format, StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
+                let no_wrap = if wrap { 0 } else { StringFormatFlagsNoWrap };
+                GdipSetStringFormatFlags(format, no_wrap | StringFormatFlagsMeasureTrailingSpaces);
                 GdipSetStringFormatTrimming(format, StringTrimmingEllipsisCharacter);
             }
         }
@@ -246,8 +276,18 @@ impl Canvas {
     /// Draws one line of text inside the rectangle; text that does not fit ends in an ellipsis.
     #[allow(clippy::too_many_arguments)]
     pub fn text(&mut self, s: &str, font: &Font, x: f32, y: f32, w: f32, h: f32, argb: u32, halign: Align, valign: Align) {
+        self.draw_text(s, font, x, y, w, h, argb, Self::format(halign, valign, false));
+    }
+
+    /// Draws text broken into as many lines as the width needs, from the top of the rectangle.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_wrapped(&mut self, s: &str, font: &Font, x: f32, y: f32, w: f32, h: f32, argb: u32) {
+        self.draw_text(s, font, x, y, w, h, argb, Self::format(Align::Start, Align::Start, true));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text(&mut self, s: &str, font: &Font, x: f32, y: f32, w: f32, h: f32, argb: u32, format: *mut GpStringFormat) {
         let text = wide(s);
-        let format = Self::format(halign, valign);
         unsafe {
             let rect = RectF { X: x, Y: y, Width: w, Height: h };
             let mut brush = std::ptr::null_mut();
@@ -263,9 +303,18 @@ impl Canvas {
 
     /// Width and height of one line of text.
     pub fn measure(&self, s: &str, font: &Font) -> (f32, f32) {
+        self.measure_in(s, font, 100_000.0, false)
+    }
+
+    /// Height of text wrapped to `width`.
+    pub fn measure_wrapped(&self, s: &str, font: &Font, width: f32) -> f32 {
+        self.measure_in(s, font, width.max(1.0), true).1
+    }
+
+    fn measure_in(&self, s: &str, font: &Font, width: f32, wrap: bool) -> (f32, f32) {
         let text = wide(s);
-        let format = Self::format(Align::Start, Align::Start);
-        let layout = RectF { X: 0.0, Y: 0.0, Width: 100_000.0, Height: 10_000.0 };
+        let format = Self::format(Align::Start, Align::Start, wrap);
+        let layout = RectF { X: 0.0, Y: 0.0, Width: width, Height: 10_000.0 };
         let mut bounds = RectF { X: 0.0, Y: 0.0, Width: 0.0, Height: 0.0 };
         unsafe {
             GdipMeasureString(
