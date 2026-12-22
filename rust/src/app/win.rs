@@ -60,6 +60,13 @@ pub fn hwnd_text(hwnd: HWND) -> String {
     format!("0x{:X}", hwnd as usize)
 }
 
+/// Whether the window's program answers messages promptly. Moving one that does not would block ZoneSnap too.
+pub fn responds(hwnd: HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_NULL};
+    let mut answer = 0usize;
+    unsafe { SendMessageTimeoutW(hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 50, &mut answer) != 0 }
+}
+
 /// Whether the button that drags windows is held (the right one when the user has swapped the buttons).
 pub fn drag_button_down() -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_RBUTTON};

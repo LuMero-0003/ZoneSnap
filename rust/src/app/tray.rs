@@ -23,6 +23,7 @@ pub const CMD_EXIT: usize = 102;
 pub const CMD_SETTINGS: usize = 103;
 pub const CMD_UPDATE: usize = 104;
 pub const CMD_AUTO_UPDATE: usize = 105;
+pub const CMD_RESTORE_APPS: usize = 106;
 /// + monitor index.
 pub const CMD_EDIT_BASE: usize = 200;
 /// + monitor index * LAYOUTS_PER_MONITOR + layout index.
@@ -98,6 +99,7 @@ pub struct MenuData {
     layouts: Vec<(String, String)>,
     pub with_editor: bool,
     auto_update: bool,
+    restore_apps: bool,
     /// An update is installed and waits for a restart.
     pub update_pending: bool,
 }
@@ -117,6 +119,7 @@ impl MenuData {
             layouts: app.settings.layouts.iter().map(|l| (l.name.clone(), l.id.clone())).collect(),
             with_editor: true,
             auto_update: app.settings.auto_update,
+            restore_apps: app.settings.restore_apps,
             update_pending: super::update::restart_pending(),
         }
     }
@@ -166,6 +169,7 @@ pub fn show_menu(hwnd: HWND, data: &MenuData) -> usize {
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         add(menu, if data.paused { MF_CHECKED } else { 0 }, CMD_PAUSE, "일시 정지");
+        add(menu, if data.restore_apps { MF_CHECKED } else { 0 }, CMD_RESTORE_APPS, "앱 위치 기억");
         if data.with_editor {
             add(menu, 0, CMD_SETTINGS, "설정…");
         }

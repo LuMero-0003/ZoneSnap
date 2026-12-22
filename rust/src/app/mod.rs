@@ -7,6 +7,7 @@ pub mod log;
 pub mod monitors;
 pub mod mover;
 pub mod overlay;
+pub mod restore;
 pub mod shortcut;
 pub mod state;
 pub mod tray;

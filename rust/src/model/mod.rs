@@ -1,4 +1,5 @@
 //! Pure logic: zone geometry, layout editing, settings. No Windows calls, fully unit tested.
+pub mod app_memory;
 pub mod geometry;
 pub mod layout;
 pub mod layout_ops;

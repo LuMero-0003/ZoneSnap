@@ -10,11 +10,12 @@ use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND,
 };
-use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::UI::HiDpi::{GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetClientRect, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
-    SetWindowPos, ShowWindow, GA_ROOT, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW,
+    GetAncestor, GetClientRect, GetWindow, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    SetWindowPos, ShowWindow, GA_ROOT, GW_OWNER, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW,
     WS_THICKFRAME,
 };
 
@@ -33,10 +34,24 @@ pub struct Mover {
     entries: HashMap<usize, Entry>,
 }
 
-fn owner_of(hwnd: HWND) -> (u32, u32) {
+pub fn owner_of(hwnd: HWND) -> (u32, u32) {
     let mut pid = 0u32;
     let tid = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
     (pid, tid)
+}
+
+/// An app's own window, minimized or not: visible, resizable, and neither a dialog nor a tool window.
+pub fn is_app_window(hwnd: HWND) -> bool {
+    unsafe {
+        !hwnd.is_null()
+            && IsWindowVisible(hwnd) != 0
+            && style(hwnd) as u32 & (WS_CHILD | WS_THICKFRAME) == WS_THICKFRAME
+            && ex_style(hwnd) as u32 & WS_EX_TOOLWINDOW == 0
+            && GetWindow(hwnd, GW_OWNER).is_null()
+            && GetAncestor(hwnd, GA_ROOT) == hwnd
+            && owner_of(hwnd).0 != GetCurrentProcessId()
+            && !dwm_get(hwnd, DWMWA_CLOAKED as u32, 0i32).is_some_and(|cloaked| cloaked != 0)
+    }
 }
 
 /// A normal, resizable top-level window of another program that is not in full screen.
@@ -96,6 +111,33 @@ fn border_thickness(hwnd: HWND) -> i32 {
     border
 }
 
+/// Moves and sizes a window. `zone` is where its content goes; `outer` can reach a little past it.
+///
+/// A program that does not handle display scaling itself has its coordinates converted by Windows. When the
+/// window's corner reaches over onto a neighbouring monitor of another scale - and the invisible resize border
+/// does, for a zone at the monitor's edge - the conversion uses the wrong scale and the window lands far off.
+fn set_outer_rect(hwnd: HWND, outer: PixelRect, zone: PixelRect) -> bool {
+    let set = |x: i32, y: i32| unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), x, y, outer.w, outer.h, SWP_NOZORDER | SWP_NOACTIVATE) != 0 };
+    let landed = || window_rect(hwnd).is_some_and(|r| (r.left - outer.x).abs() <= 2 && (r.top - outer.y).abs() <= 2);
+    if !set(outer.x, outer.y) {
+        return false;
+    }
+    if landed() {
+        return true;
+    }
+    // Speaking to it in its own terms avoids the conversion; that is right where the monitor is not scaled.
+    let ours = unsafe { SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd)) };
+    let placed = set(outer.x, outer.y);
+    if !ours.is_null() {
+        unsafe { SetThreadDpiAwarenessContext(ours) };
+    }
+    if placed && landed() {
+        return true;
+    }
+    // Otherwise keep the corner on the zone's own monitor, at the price of a gap as wide as the border.
+    set(outer.x.max(zone.x), outer.y.max(zone.y))
+}
+
 fn fail(hwnd: HWND, call: &str) -> bool {
     let error = unsafe { GetLastError() };
     log::write(&format!("{call} failed for window {} (error {error}); the window may belong to an elevated process", hwnd_text(hwnd)));
@@ -132,6 +174,17 @@ impl Mover {
         }
         let Some(before) = window_rect(hwnd) else { return fail(hwnd, "GetWindowRect") };
 
+        // Onto the target monitor first, at its own size: when a window that Windows scales itself is moved and
+        // resized across monitors of different scale in one step, Windows converts the position with the old scale.
+        let (cx, cy) = (target.x + target.w / 2, target.y + target.h / 2);
+        let elsewhere = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != MonitorFromPoint(POINT { x: cx, y: cy }, MONITOR_DEFAULTTONEAREST) };
+        if elsewhere {
+            let moved = unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), target.x, target.y, 0, 0, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE) };
+            if moved == 0 {
+                return fail(hwnd, "SetWindowPos");
+            }
+        }
+
         // Twice: crossing to a monitor with a different DPI changes the border sizes after the first move.
         for _ in 0..2 {
             // Windows 11 draws a thin translucent border just inside the frame of a window that is not maximized
@@ -142,18 +195,8 @@ impl Mover {
             let (Some(rect), Some(frame)) = (window_rect(hwnd), visible_rect(hwnd)) else { return fail(hwnd, "GetWindowRect") };
             let (left, top) = (frame.x - rect.left, frame.y - rect.top);
             let (right, bottom) = (rect.right - frame.right(), rect.bottom - frame.bottom());
-            let placed = unsafe {
-                SetWindowPos(
-                    hwnd,
-                    std::ptr::null_mut(),
-                    wanted.x - left,
-                    wanted.y - top,
-                    wanted.w + left + right,
-                    wanted.h + top + bottom,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
-            if placed == 0 {
+            let outer = PixelRect::new(wanted.x - left, wanted.y - top, wanted.w + left + right, wanted.h + top + bottom);
+            if !set_outer_rect(hwnd, outer, target) {
                 return fail(hwnd, "SetWindowPos");
             }
             if visible_rect(hwnd) == Some(wanted) {
@@ -187,6 +230,13 @@ impl Mover {
     /// The outer size the window had before it was first snapped.
     pub fn original_size(&mut self, hwnd: HWND) -> Option<(i32, i32)> {
         self.entry(hwnd).and_then(|e| e.original_size)
+    }
+
+    /// The size from before an earlier run, for a window that was put back into its zone.
+    pub fn set_original_size(&mut self, hwnd: HWND, size: (i32, i32)) {
+        if let Some(e) = self.entry(hwnd) {
+            e.original_size = Some(size);
+        }
     }
 
     /// Called once the window has really been given its original size back.

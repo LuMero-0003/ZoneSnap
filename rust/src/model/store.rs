@@ -68,6 +68,10 @@ fn normalize(s: &mut Settings) {
         l.zones.retain(is_valid);
     }
     s.layouts.retain(|l| !l.zones.is_empty() && !l.id.is_empty());
+    for apps in s.app_zones.values_mut() {
+        apps.retain(|_, p| is_valid(&p.zone) && p.original_size.map_or(true, |(w, h)| w > 0 && h > 0));
+    }
+    s.app_zones.retain(|_, apps| !apps.is_empty());
 }
 
 fn is_valid(z: &RectD) -> bool {

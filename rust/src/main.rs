@@ -5,7 +5,7 @@ use zonesnap::model;
 
 use app::state::{self, with_app, App, DRAG_TIMER};
 use app::win::wide;
-use app::{arrows, autostart, gfx, hotkeys, log, overlay, shortcut, tray, ui, update};
+use app::{arrows, autostart, gfx, hotkeys, log, overlay, restore, shortcut, tray, ui, update};
 use model::{store, Direction};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
@@ -42,6 +42,7 @@ unsafe extern "system" fn on_win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND,
     with_app(|app| match event {
         EVENT_SYSTEM_MOVESIZESTART => app.move_size_start(hwnd),
         EVENT_SYSTEM_MOVESIZEEND => app.move_size_end(hwnd),
+        EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED | EVENT_SYSTEM_MINIMIZEEND => app.window_opened(hwnd),
         _ => {}
     });
 }
@@ -118,6 +119,12 @@ fn tray_command(hwnd: HWND) {
                 tray::balloon(hwnd, "업데이트를 확인하는 중입니다…");
             }
         }
+        tray::CMD_RESTORE_APPS => {
+            with_app(|app| {
+                app.settings.restore_apps = !app.settings.restore_apps;
+                app.save();
+            });
+        }
         tray::CMD_AUTO_UPDATE => {
             with_app(|app| {
                 app.settings.auto_update = !app.settings.auto_update;
@@ -146,6 +153,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
     match msg {
         WM_TIMER if wparam == DRAG_TIMER => {
             with_app(|app| app.drag_tick());
+            0
+        }
+        WM_TIMER if wparam == restore::RESTORE_TIMER => {
+            with_app(|app| app.restore_tick());
             0
         }
         WM_TIMER if wparam == update::UPDATE_TIMER => {
@@ -216,7 +227,13 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
 
 fn main() {
     unsafe {
-        if !single_instance(std::env::args().any(|a| a == update::AFTER_UPDATE_ARG)) {
+        let started_with = |arg: &str| std::env::args().any(|a| a == arg);
+        // The logon task runs even when starting with Windows has been switched off elsewhere.
+        if started_with(autostart::LOGON_ARG) && !autostart::is_enabled() {
+            return;
+        }
+        let at_logon = started_with(autostart::LOGON_ARG) || started_with(autostart::STARTUP_ARG);
+        if !single_instance(started_with(update::AFTER_UPDATE_ARG)) {
             return;
         }
         update::clean_up();
@@ -272,6 +289,16 @@ fn main() {
             log::write("SetWinEventHook failed; drag snapping is unavailable");
         }
 
+        // Windows opening, coming back from another desktop or from the taskbar: one hook per event, because a
+        // range would also deliver the very frequent events in between.
+        let window_hooks = [EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_MINIMIZEEND]
+            .map(|event| SetWinEventHook(event, event, std::ptr::null_mut(), Some(on_win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS));
+        if window_hooks.iter().any(|h| h.is_null()) {
+            log::write("SetWinEventHook failed; some windows will not be put back into their zones");
+        }
+        with_app(|app| app.adopt_open_windows(at_logon));
+        autostart::bring_up_to_date();
+
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
@@ -280,6 +307,9 @@ fn main() {
 
         if !hook.is_null() {
             UnhookWinEvent(hook);
+        }
+        for h in window_hooks.into_iter().filter(|h| !h.is_null()) {
+            UnhookWinEvent(h);
         }
         arrows::stop();
         if let Some(mut app) = state::take() {

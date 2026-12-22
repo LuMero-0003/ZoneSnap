@@ -2,6 +2,7 @@
 use super::monitors::{scale_of, Monitors};
 use super::mover::{is_snappable, visible_rect, Mover};
 use super::overlay::Overlay;
+use super::restore::Restorer;
 use super::win::{cursor_pos, drag_button_down, hwnd_text, key_down, point_lparam, window_rect};
 use super::{hotkeys, log, tray};
 use crate::model::{store, zone_query, Direction, Layout, MonitorInfo, RectD, Settings};
@@ -78,6 +79,7 @@ pub struct App {
     pub may_save: bool,
     pub monitors: Monitors,
     pub mover: Mover,
+    pub restorer: Restorer,
     /// Set while the editor is open: drag snapping and keyboard commands stand down.
     pub suspended: bool,
     drag: Drag,
@@ -126,6 +128,7 @@ impl App {
             may_save,
             monitors,
             mover: Mover::default(),
+            restorer: Restorer::default(),
             suspended: false,
             drag: Drag::idle(),
             overlay: None,
@@ -133,7 +136,7 @@ impl App {
         }
     }
 
-    fn off(&self) -> bool {
+    pub fn off(&self) -> bool {
         self.suspended || self.settings.paused
     }
 
@@ -171,6 +174,7 @@ impl App {
     // ---- drag gesture -------------------------------------------------------------------------------
 
     pub fn move_size_start(&mut self, hwnd: HWND) {
+        self.restorer.cancel(hwnd);
         if let Phase::Restarting { .. } = self.drag.phase {
             if hwnd == self.drag.hwnd {
                 // The move we restarted ourselves: carry on as the same drag.
@@ -367,6 +371,7 @@ impl App {
             return;
         }
         self.mover.restore_corners(hwnd);
+        self.left_zone(hwnd);
         // The window was snapped earlier: dragging it out gives it back its own size. This does not wait for the
         // snap key, which is usually pressed only after the drag is under way.
         if let Some(size) = self.mover.original_size(hwnd) {
@@ -427,8 +432,7 @@ impl App {
         if hit.is_empty() {
             return;
         }
-        let target = zone_query::union(&zones, &hit).to_pixels(monitor.work_area);
-        self.mover.snap(hwnd, target);
+        self.snap_to(hwnd, &monitor, zone_query::union(&zones, &hit));
     }
 
     // ---- keyboard commands --------------------------------------------------------------------------
@@ -445,7 +449,7 @@ impl App {
     pub fn send_active_to_zone(&mut self, index: usize) {
         let Some((hwnd, monitor)) = self.active_window(None) else { return };
         if let Some(zone) = self.layout_for(&monitor.id).zones.get(index).copied() {
-            self.mover.snap(hwnd, zone.to_pixels(monitor.work_area));
+            self.snap_to(hwnd, &monitor, zone);
         }
     }
 
@@ -458,11 +462,11 @@ impl App {
         // A window that is not sitting in a zone yet is first put into the nearest one.
         let current_rect = zones[current].to_pixels(monitor.work_area);
         if !self.mover.sits_in(hwnd, current_rect) {
-            self.mover.snap(hwnd, current_rect);
+            self.snap_to(hwnd, &monitor, zones[current]);
             return;
         }
         if let Some(next) = zone_query::neighbor(&zones, current, dir) {
-            self.mover.snap(hwnd, zones[next].to_pixels(monitor.work_area));
+            self.snap_to(hwnd, &monitor, zones[next]);
             return;
         }
 
@@ -473,7 +477,7 @@ impl App {
             _ => zones[current].center_x(),
         };
         if let Some(entry) = zone_query::entry_zone(&adjacent_zones, dir, along) {
-            self.mover.snap(hwnd, adjacent_zones[entry].to_pixels(adjacent.work_area));
+            self.snap_to(hwnd, &adjacent, adjacent_zones[entry]);
         }
     }
 }

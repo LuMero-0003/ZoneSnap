@@ -1,3 +1,4 @@
+use super::app_memory::AppPlacement;
 use super::geometry::PixelRect;
 use super::layout::{builtin_layouts, Layout};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -75,6 +76,11 @@ pub struct Settings {
     pub start_menu_shortcut_created: bool,
     /// Look for a newer release now and then, and install it.
     pub auto_update: bool,
+    /// Put an app's window back into the zone it was last snapped into when it opens.
+    pub restore_apps: bool,
+    /// Monitor configuration key → app key → where it was.
+    #[serde(deserialize_with = "null_as_default")]
+    pub app_zones: BTreeMap<String, BTreeMap<String, AppPlacement>>,
 }
 
 impl Default for Settings {
@@ -88,6 +94,8 @@ impl Default for Settings {
             paused: false,
             start_menu_shortcut_created: false,
             auto_update: true,
+            restore_apps: true,
+            app_zones: BTreeMap::new(),
         }
     }
 }
@@ -104,6 +112,24 @@ impl Settings {
             .and_then(|per_monitor| per_monitor.get(monitor_id))
             .and_then(|id| self.layouts.iter().find(|l| &l.id == id))
             .unwrap_or(&self.layouts[0])
+    }
+
+    pub fn app_placement(&self, config_key: &str, app: &str) -> Option<&AppPlacement> {
+        self.app_zones.get(config_key)?.get(app)
+    }
+
+    /// Returns whether anything changed.
+    pub fn remember_app(&mut self, config_key: &str, app: &str, placement: AppPlacement) -> bool {
+        if self.app_placement(config_key, app) == Some(&placement) {
+            return false;
+        }
+        self.app_zones.entry(config_key.into()).or_default().insert(app.into(), placement);
+        true
+    }
+
+    /// Returns whether there was anything to forget.
+    pub fn forget_app(&mut self, config_key: &str, app: &str) -> bool {
+        self.app_zones.get_mut(config_key).is_some_and(|apps| apps.remove(app).is_some())
     }
 
     pub fn assign(&mut self, config_key: &str, monitor_id: &str, layout_id: &str) {
